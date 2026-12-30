@@ -177,3 +177,47 @@ test "current softcore league wins regardless of permanent and hardcore ordering
     auto_league(mut s, "Season")
     assert s.league == "Standard"
 }
+
+test "server cooldown counts down across filter edits without extending the wait" {
+    let s = State {}
+    let result = problem(Response { code: 429, retry_seconds: 125 })
+    start_wait(mut s, result, 1000)
+    s.market = result
+    assert market_status(s).contains("2:05")
+    assert !market_status(s).contains("estimated")
+    assert !tick(mut s, 1999)
+    assert tick(mut s, 2000)
+    assert market_status(s).contains("2:04")
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .League("Season"), mut cmds)
+    assert market_status(s).contains("2:04")
+    update(mut s, .Search, mut cmds)
+    assert market_status(s).contains("queued")
+    assert tick(mut s, 125999)
+    assert market_status(s).contains("0:01")
+    assert tick(mut s, 126000)
+    assert s.seconds_left == 0
+    assert s.pending
+}
+
+test "missing retry header is labelled as an estimate and expires" {
+    let s = State {}
+    let result = problem(Response { code: 429 })
+    start_wait(mut s, result, 0)
+    s.market = result
+    assert market_status(s).contains("1:00 (estimated)")
+    assert tick(mut s, 60000)
+    assert market_status(s).contains("Ready to retry")
+    assert !s.pending
+}
+
+test "normal throttle only shows a timer for a queued lookup" {
+    let s = State {}
+    let result = Market { status: "Prices" }
+    start_wait(mut s, result, 100)
+    s.market = result
+    assert market_status(s) == "Prices"
+    s.pending = true
+    assert market_status(s).contains("0:03")
+    assert !market_status(s).contains("estimated")
+}

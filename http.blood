@@ -22,6 +22,7 @@ priv fn wide(s: str) -> Vec<u16> {
 pub struct Response {
     code: u32 = 0
     data: str = ""
+    retry_seconds: u32 = 0
 }
 
 pub fn request(path: str, body: str) -> Response needs { Http } {
@@ -41,7 +42,16 @@ pub fn request(path: str, body: str) -> Response needs { Http } {
     if Http.send(req, headers, (headers.len() - 1).to_u32(), body, size, size, 0) == 0 || Http.receive(req, 0) == 0 { return Response {} }
     let code: u32 = 0
     let len: u32 = 4
-    if Http.status(req, 536870931, 0, mut code, mut len, 0) == 0 || code != 200 { return Response { code } }
+    // WINHTTP_QUERY_FLAG_NUMBER with STATUS_CODE (19) or RETRY_AFTER (36).
+    if Http.status(req, 0x20000000 + 19, 0, mut code, mut len, 0) == 0 { return Response {} }
+    if code == 429 {
+        let seconds: u32 = 0
+        len = 4
+        if Http.status(req, 0x20000000 + 36, 0, mut seconds, mut len, 0) != 0 {
+            return Response { code, retry_seconds: seconds }
+        }
+    }
+    if code != 200 { return Response { code } }
     let buffer = Vec.filled<u8>(32768, 0)
     let out = std.bytes.Bytes.new()
     while out.len() < 8000000 {

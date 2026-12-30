@@ -20,6 +20,10 @@ pub struct State {
     league_edited: bool = false
     market: Market = Market { status: "Ready for an item" }
     pending: bool = false
+    ready_at: u64 = 0
+    seconds_left: u64 = 0
+    limited: bool = false
+    estimated: bool = false
     paste: bool = false
     open: bool = false
     hide: bool = false
@@ -101,11 +105,11 @@ pub fn draw(_id: ui.app.Main, s: State, mut v: ui.View<Msg>) {
                 v.label_styled("Assay copies the item and looks up online listings in the league above.", quiet)
                 v.label_styled("You can also copy an item with Ctrl+C and use Read clipboard.", quiet)
             }
-            v.label_styled(s.market.status, gold)
+            v.label_styled(market_status(s), gold)
         } else {
             v.label_styled("${s.item.rarity}    ${s.item.name} ${s.item.base}", heading)
             v.col("market", ui.Box { h: .Fixed { pt: 108.0 }, style: panel, gap: 8.0, pad: ui.Insets.all(14.0) }) { mut v =>
-                v.label_styled(s.market.status, gold)
+                v.label_styled(market_status(s), gold)
                 for row in 0..2 {
                     if row * 4 < s.market.prices.len() {
                         v.row("asks$row", ui.Box { gap: 8.0 }) { mut v =>

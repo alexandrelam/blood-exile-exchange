@@ -55,21 +55,27 @@ pub fn main() -> u8 {
             auto_league(mut s, saved.trim())
         }
         let held = false
-        let ready: u64 = 0
         let bases = ""
         let index: Map<str,str> = Map.new()
         scope {
             let metadata = fork {
                 let leagues = request("data/leagues", "")
                 let stats = request("data/stats", "")
-                (league_name(leagues.data) ?? "", catalog(stats.data) ?? Map.new())
+                let limit = Market { status: "", cooldown: 0 }
+                if leagues.code == 429 { limit = problem(leagues) }
+                if stats.code == 429 {
+                    let other = problem(stats)
+                    if other.cooldown >= limit.cooldown { limit = other }
+                }
+                (league_name(leagues.data) ?? "", catalog(stats.data) ?? Map.new(), limit)
             }
             s.market.status = "Loading league and modifiers..."
             while !metadata.is_finished() {
                 if !r.next(mut s, shell, draw, update) { break }
                 if r.open_error_count() > 0 { break }
             }
-            let (league, stats) = metadata.join_ok()
+            let (league, stats, limit) = metadata.join_ok()
+            if limit.limited { start_wait(mut s, limit, Win.now()) }
             auto_league(mut s, league)
             index = stats
             s.market.status = if league.is_empty() { "League lookup unavailable. Check the league above." } else { "Ready for an item" }
@@ -84,17 +90,22 @@ pub fn main() -> u8 {
         while r.next(mut s, shell, draw, update) {
             if r.open_error_count() > 0 { return 2 }
             if poll(mut s, mut held, index) { r.invalidate_all() }
+            if tick(mut s, Win.now()) { r.invalidate_all() }
             if s.pending {
-                if Win.now() < ready {
-                    if s.market.status != "Waiting for trade cooldown..." {
-                        s.market = Market { status: "Waiting for trade cooldown..." }
-                        r.invalidate_all()
-                    }
-                    continue
-                }
+                if s.seconds_left > 0 { continue }
                 s.pending = false
                 if s.item.rarity == "Magic" {
-                    if bases.is_empty() { bases = request("data/items", "").data }
+                    if bases.is_empty() {
+                        let reply = request("data/items", "")
+                        if reply.code == 429 {
+                            let wait = problem(reply)
+                            start_wait(mut s, wait, Win.now())
+                            s.market = wait
+                            r.invalidate_all()
+                            continue
+                        }
+                        bases = reply.data
+                    }
                     s.item.base = magic_base(s.item.base, bases) ?? s.item.base.clone()
                 }
                 let payload = query(s.item)
@@ -114,7 +125,7 @@ pub fn main() -> u8 {
                         if poll(mut s, mut held, index) { r.invalidate_all() }
                     }
                     let market = job.join_ok()
-                    ready = Win.now() + market.cooldown
+                    start_wait(mut s, market, Win.now())
                     if revision == s.revision { s.market = market }
                 }
                 r.invalidate_all()

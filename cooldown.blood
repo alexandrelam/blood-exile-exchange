@@ -1,0 +1,27 @@
+namespace assay
+
+// Keep the deadline independent of the displayed item and any filter edits.
+pub fn tick(mut s: State, now: u64) -> bool {
+    let seconds = if s.ready_at > now { (s.ready_at - now + 999) / 1000 } else { 0 }
+    if seconds == s.seconds_left { return false }
+    s.seconds_left = seconds
+    true
+}
+
+pub fn start_wait(mut s: State, result: Market, now: u64) {
+    s.ready_at = now + result.cooldown
+    s.limited = result.limited
+    s.estimated = result.estimated
+    let _ = tick(mut s, now)
+}
+
+pub fn market_status(s: State) -> str {
+    if s.seconds_left == 0 || (!s.limited && !s.pending) { return s.market.status.clone() }
+    let minutes = s.seconds_left / 60
+    let seconds = s.seconds_left % 60
+    let pad = if seconds < 10 { "0" } else { "" }
+    let time = "$minutes:$pad$seconds"
+    let note = if s.estimated { " (estimated)" } else { "" }
+    if s.pending { return "Search queued   /   Searching in $time$note" }
+    "Trade rate limit   /   Retry in $time$note"
+}

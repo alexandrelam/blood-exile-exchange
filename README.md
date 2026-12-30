@@ -18,7 +18,7 @@ If the shortcut misses, copy the item with **Ctrl+C** in game and click **Read c
 
 Designed for English equipment text. Numeric rolls match the current Trade templates. Advanced roll ranges remain visible in labels. For example, +77(57-77) uses 77 for suggestions and matching. Ambiguous or unmatched numeric lines are marked unavailable. Complex multiline, conditional and special item formats may be missed. Magic bases use the longest matching item type. The first magic item can take longer to load. There is no bulk exchange support.
 
-Assay uses Windows WinHTTP for the trade site's public endpoints. Search requests contain the league, item identifiers, rarity and selected stat filters. The app does not require credentials, read game memory or store clipboard history. The trade website may change, throttle requests or require sign-in. A search can queue briefly during cooldown.
+Assay uses Windows WinHTTP for the trade site's public endpoints. Search requests contain the league, item identifiers, rarity and selected stat filters. The app does not require credentials, read game memory or store clipboard history. The trade website may change, throttle requests or require sign-in. When Trade rate-limits a request, Assay counts down the remaining minutes and seconds. It uses the numeric Retry-After header when available and labels a 60-second fallback as estimated. Click **Check prices** during the wait to queue a search for when the timer expires. Editing filters cancels that queued search without resetting the countdown.
 
 ## Build
 
@@ -34,7 +34,7 @@ blood build -o Assay.exe
 
 - `windows.blood` handles keyboard, clipboard, window activation and opening links.
 - `item.blood` matches modifiers and builds search JSON.
-- `http.blood` and `trade.blood` handle HTTPS, search and listing retrieval.
+- `http.blood` and `trade.blood` handle HTTPS, search and listing retrieval. `cooldown.blood` tracks the retry deadline.
 - `view.blood` defines the UI. `main.blood` handles events and discards results for outdated filters.
 
 Assay is independent and unaffiliated with Grinding Gear Games.

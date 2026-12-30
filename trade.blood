@@ -5,6 +5,8 @@ pub struct Market {
     prices: Vec<str> = []
     link: str = ""
     cooldown: u64 = 3000
+    limited: bool = false
+    estimated: bool = false
 }
 
 pub fn segment(s: str) -> str {
@@ -23,8 +25,13 @@ pub fn segment(s: str) -> str {
     out
 }
 
-priv fn problem(code: u32) -> Market {
-    if code == 429 { return Market { status: "Trade rate limit reached. Wait a minute.", cooldown: 60000 } }
+pub fn problem(reply: Response) -> Market {
+    let code = reply.code
+    if code == 429 {
+        let estimated = reply.retry_seconds == 0
+        let cooldown = if estimated { 60000 } else { reply.retry_seconds.to_u64() * 1000 }
+        return Market { status: "Ready to retry. Click Check prices.", limited: true, estimated, cooldown }
+    }
     if code == 0 { return Market { status: "Could not connect to Trade. Check your connection." } }
     Market { status: "Trade returned HTTP $code. Check the league and filters." }
 }
@@ -59,7 +66,7 @@ pub fn prices(data: str) -> Vec<str> fails { std.json.Bad } {
 pub fn search(league: str, payload: str) -> Market needs { Http } fails { std.json.Bad } {
     let path = segment(league)
     let reply = request("search/poe2/$path", payload)
-    if reply.code != 200 { return problem(reply.code) }
+    if reply.code != 200 { return problem(reply) }
     let root = std.json.Cursor.new(reply.data)
     let id = segment(root.field("id")?.as_str()?)
     let link = "https://pathofexile2.com/trade/search/poe2/$path/$id"
@@ -74,7 +81,7 @@ pub fn search(league: str, payload: str) -> Market needs { Http } fails { std.js
     let list = std.text.join(ids, ",")
     let result = request("fetch/$list?query=$id&realm=poe2", "")
     if result.code != 200 {
-        let error = problem(result.code)
+        let error = problem(result)
         error.link = link
         return error
     }
