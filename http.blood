@@ -1,0 +1,54 @@
+namespace assay
+
+pub shareable extern service Http {
+    fn open(@ptr agent: [u16], access: u32, proxy: u64, bypass: u64, flags: u32) -> u64 = "WinHttpOpen"
+    fn timeouts(h: u64, resolve: i32, connect: i32, send: i32, recv: i32) -> i32 = "WinHttpSetTimeouts"
+    fn connect(h: u64, @ptr host: [u16], port: u16, reserved: u32) -> u64 = "WinHttpConnect"
+    fn request(h: u64, @ptr verb: [u16], @ptr path: [u16], version: u64, referer: u64, accept: u64, flags: u32) -> u64 = "WinHttpOpenRequest"
+    fn send(h: u64, @ptr headers: [u16], length: u32, @ptr body: [u8], size: u32, total: u32, ctx: u64) -> i32 = "WinHttpSendRequest"
+    fn receive(h: u64, reserved: u64) -> i32 = "WinHttpReceiveResponse"
+    fn status(h: u64, info: u32, name: u64, mut code: u32, mut length: u32, idx: u64) -> i32 = "WinHttpQueryHeaders"
+    fn read(h: u64, @ptr mut dest: [u8], size: u32, mut count: u32) -> i32 = "WinHttpReadData"
+    fn close(h: u64) -> i32 = "WinHttpCloseHandle"
+}
+
+priv fn wide(s: str) -> Vec<u16> {
+    let v: Vec<u16> = []
+    for i in 0..s.len() { v.push(s.byte(i).to_u16()) }
+    v.push(0)
+    v
+}
+
+pub struct Response {
+    code: u32 = 0
+    data: str = ""
+}
+
+pub fn request(path: str, body: str) -> Response needs { Http } {
+    let session = Http.open(wide("Assay/0.1 (PoE2 price checker)"), 4, 0, 0, 0)
+    if session == 0 { return Response {} }
+    defer { let _ = Http.close(session) }
+    let _ = Http.timeouts(session, 3000, 4000, 4000, 6000)
+    let server = Http.connect(session, wide("www.pathofexile.com"), 443, 0)
+    if server == 0 { return Response {} }
+    defer { let _ = Http.close(server) }
+    let verb = if body.is_empty() { "GET" } else { "POST" }
+    let req = Http.request(server, wide(verb), wide("/api/trade2/$path"), 0, 0, 0, 8388608)
+    if req == 0 { return Response {} }
+    defer { let _ = Http.close(req) }
+    let headers = wide("Content-Type: application/json\r\nAccept: application/json\r\n")
+    let size = body.len().to_u32()
+    if Http.send(req, headers, (headers.len() - 1).to_u32(), body, size, size, 0) == 0 || Http.receive(req, 0) == 0 { return Response {} }
+    let code: u32 = 0
+    let len: u32 = 4
+    if Http.status(req, 536870931, 0, mut code, mut len, 0) == 0 || code != 200 { return Response { code } }
+    let buffer = Vec.filled<u8>(32768, 0)
+    let out = std.bytes.Bytes.new()
+    while out.len() < 8000000 {
+        let n: u32 = 0
+        if Http.read(req, mut buffer.items.slice_mut(0, 32768), 32768, mut n) == 0 { return Response {} }
+        if n == 0 { return Response { code, data: out.to_str() ?? "" } }
+        out.push_bytes(buffer.slice(0, n.to_u64()))
+    }
+    Response {}
+}

@@ -1,0 +1,96 @@
+namespace assay
+
+// Keep the roll's displayed precision. Round outwards so the item always fits.
+priv fn format_units(units: u64, scale: u64) -> str {
+    if scale == 1 { return "$units" }
+    let fraction = "${scale + units % scale}"
+    "${units / scale}.${fraction[1..fraction.len()]}"
+}
+
+pub fn suggest(mut m: Mod, body: str) {
+    if m.id.is_empty() { return }
+    let i: u64 = 0
+    while i < body.len() && !digit(body.byte(i)) { i += 1 }
+    if i == body.len() || (i > 0 && body.byte(i-1) == 45) { return }
+    let start = i
+    while i < body.len() && digit(body.byte(i)) { i += 1 }
+    let scale: u64 = 1
+    if i + 1 < body.len() && body.byte(i) == 46 && digit(body.byte(i+1)) {
+        i += 1
+        while i < body.len() && digit(body.byte(i)) {
+            if scale >= 10000 { return }
+            scale *= 10
+            i += 1
+        }
+    }
+    let digits = body[start..i].trim()
+    let units = std.num.parse_u64(digits.replace(".", "")) ?? return
+    if units == 0 || units > 1000000000 { return }
+    // Multiple rolls may have different meanings. Avoid guessing a single bound.
+    for j in i..body.len() {
+        if digit(body.byte(j)) { return }
+    }
+    m.floor_hint = format_units(std.num.max(1, units * 4 / 5), scale)
+    m.ceiling_hint = format_units((units * 6 + 4) / 5, scale)
+}
+
+pub fn defence(line: str) -> Option<Mod> {
+    let key = if line.starts_with("Armour: ") { "ar" }
+        else if line.starts_with("Evasion Rating: ") { "ev" }
+        else if line.starts_with("Energy Shield: ") { "es" }
+        else { return .None }
+    let m = Mod { label: line.replace(" (augmented)", ""), id: key, equipment: true }
+    suggest(mut m, line)
+    if m.floor_hint.is_empty() { return .None }
+    .Some(m)
+}
+
+priv fn rank(m: Mod, slot: str, totals: bool) -> u64 {
+    if m.floor_hint.is_empty() { return 0 }
+    if m.equipment { return 5 }
+    let stat = pattern(rolled_text(m.label))
+    if slot == "Boots" && stat == "#% increased Movement Speed" { return 5 }
+    if stat == "# to maximum Life" || stat == "# to Spirit" { return 4 }
+    if !totals && (stat == "# to Armour" || stat == "#% increased Armour" ||
+        stat == "# to maximum Energy Shield" || stat == "#% increased Energy Shield" ||
+        stat == "# to Evasion Rating" || stat == "#% increased Evasion Rating") { return 4 }
+    if stat == "#% to Fire Resistance" || stat == "#% to Cold Resistance" ||
+        stat == "#% to Lightning Resistance" || stat == "#% to Chaos Resistance" ||
+        stat == "#% to all Elemental Resistances" { return 2 }
+    if stat == "# to Strength" || stat == "# to Intelligence" || stat == "# to Dexterity" ||
+        stat == "# to all Attributes" { return 1 }
+    for weapon in ["Bows", "Crossbows", "Wands", "Staves", "Quarterstaves", "Maces", "Axes", "Swords", "Spears", "Daggers", "Sceptres", "Flails", "Claws"] {
+        if slot.ends_with(weapon) {
+            if stat == "#% increased Physical Damage" || stat == "#% increased Spell Damage" ||
+                stat == "#% increased Attack Speed" || stat == "#% increased Cast Speed" ||
+                (stat.starts_with("# to Level of ") && stat.ends_with("Skills")) { return 4 }
+            if stat == "#% increased Critical Hit Chance" { return 3 }
+        }
+    }
+    0
+}
+
+pub fn apply_defaults(mut item: Item, slot: str) {
+    let totals = false
+    for m in item.mods {
+        if m.equipment { totals = true }
+    }
+    let count: u64 = 0
+    for step in 0..5 {
+        for m in mut item.mods {
+            if rank(m, slot, totals) == 5 - step {
+                m.low = m.floor_hint.clone()
+                m.selected = true
+                count += 1
+                if count == 3 { return }
+            }
+        }
+    }
+}
+
+pub fn proposed_max(m: Mod) -> str {
+    if m.ceiling_hint.is_empty() { return "" }
+    let min = std.num.parse_f64(m.low) ?? 0.0
+    let hint = std.num.parse_f64(m.ceiling_hint) ?? 0.0
+    if min > hint { m.low.clone() } else { m.ceiling_hint.clone() }
+}

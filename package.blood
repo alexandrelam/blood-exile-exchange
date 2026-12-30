@@ -1,0 +1,10 @@
+Package {
+    name: "assay"
+    version: "0.1.0"
+    entry: "assay.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+    ffi: Ffi { symbols: ["WinHttp*", "GetForegroundWindow", "GetWindowTextA", "GetAsyncKeyState", "GetClipboardSequenceNumber", "GetClipboardData", "GetTickCount64", "OpenClipboard", "CloseClipboard", "GlobalLock", "GlobalUnlock", "GlobalSize", "keybd_event", "Sleep", "ShellExecuteA", "ShowWindow", "FindWindowA", "SetForegroundWindow", "WideCharToMultiByte"], windows: Link { libs: ["user32", "shell32", "kernel32", "winhttp"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] } }
+}

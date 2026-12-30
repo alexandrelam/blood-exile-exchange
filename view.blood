@@ -1,0 +1,163 @@
+namespace assay
+
+
+pub enum Msg {
+    League(str)
+    Select(u64)
+    Min(u64, str)
+    Max(u64, str)
+    SuggestMax(u64)
+    SuggestSelected
+    Search
+    Open
+    Paste
+    Hide
+}
+
+pub struct State {
+    item: Item = Item {}
+    league: str = "Conquerors of Wraeclast"
+    league_edited: bool = false
+    market: Market = Market { status: "Ready for an item" }
+    pending: bool = false
+    paste: bool = false
+    open: bool = false
+    hide: bool = false
+    revision: u64 = 0
+}
+
+pub fn update(mut s: State, move msg: Msg, mut commands: ui.Cmds<Msg>) {
+    match move msg {
+        .Search => { s.pending = true
+            return }
+        .Open => { s.open = true
+            return }
+        .Hide => { s.hide = true
+            return }
+        .Paste => { s.paste = true
+            return }
+        .League(value) => {
+            s.league = value
+            s.league_edited = true
+        }
+        .Select(i) => s.item.mods[i].selected = !s.item.mods[i].selected
+        .Min(i, value) => {
+            s.item.mods[i].low = value
+            s.item.mods[i].selected = true
+        }
+        .SuggestMax(i) => {
+            if !s.item.mods[i].high.is_empty() { return }
+            let hint = proposed_max(s.item.mods[i])
+            if hint.is_empty() { return }
+            s.item.mods[i].high = hint
+            s.item.mods[i].selected = true
+            commands.focus(ui.key("root").child("mods").child("mod$i").child("hi$i"))
+        }
+        .SuggestSelected => {
+            let changed = false
+            for m in mut s.item.mods {
+                if m.selected && m.high.is_empty() && !m.editing_max && !m.ceiling_hint.is_empty() {
+                    m.high = proposed_max(m)
+                    changed = true
+                }
+            }
+            if !changed { return }
+        }
+        .Max(i, value) => {
+            s.item.mods[i].editing_max = true
+            s.item.mods[i].high = value
+            s.item.mods[i].selected = true
+        }
+    }
+    s.revision += 1
+    s.pending = false
+    s.market = Market { status: "Filters changed. Check prices to update." }
+}
+
+priv fn ink(rgb: u32, size: f32) -> ui.Style {
+    ui.Style { color: .Some(ui.Color.from_rgb(rgb, 1.0)), font: ui.Font { size_pt: size } }
+}
+
+pub fn draw(_id: ui.app.Main, s: State, mut v: ui.View<Msg>) {
+    let gold = v.style(ink(0xEAC58B, 13.0))
+    let heading = v.style(ink(0xFFF3DE, 23.0))
+    let quiet = v.style(ink(0xA7B2C4, 13.0))
+    let price = v.style(ink(0x81E0C1, 16.0))
+    let panel = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x202834, 1.0)), radius: 9.0 })
+    let canvas = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x121720, 1.0)) })
+    let primary = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xEAC58B, 1.0)), radius: 6.0, ..ink(0x151B24, 14.0) })
+    let field = ui.FieldSpec { w: .Fixed { pt: 76.0 } }
+    v.col("root", ui.Box { h: .Fill, style: canvas, pad: ui.Insets.all(20.0), gap: 14.0 }) { mut v =>
+        v.row("top", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            v.label_styled("ASSAY   /   POE 2", gold)
+            v.label_styled("League", quiet)
+            v.field("league", "League", s.league, ui.FieldSpec {}, { move x => Msg.League(x) })
+            v.button("paste", "Read clipboard", .Paste)
+        }
+        if s.item.base.is_empty() {
+            v.col("intro", ui.Box { gap: 12.0, style: panel, pad: ui.Insets.all(22.0) }) { mut v =>
+                v.label_styled("Hover an item and press Ctrl+D", heading)
+                v.label("In Path of Exile 2, point at an item in your inventory or stash.")
+                v.label_styled("Assay copies the item and looks up online listings in the league above.", quiet)
+                v.label_styled("You can also copy an item with Ctrl+C and use Read clipboard.", quiet)
+            }
+            v.label_styled(s.market.status, gold)
+        } else {
+            v.label_styled("${s.item.rarity}    ${s.item.name} ${s.item.base}", heading)
+            v.col("market", ui.Box { h: .Fixed { pt: 108.0 }, style: panel, gap: 8.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                v.label_styled(s.market.status, gold)
+                for row in 0..2 {
+                    if row * 4 < s.market.prices.len() {
+                        v.row("asks$row", ui.Box { gap: 8.0 }) { mut v =>
+                            for col in 0..4 {
+                                let i = row * 4 + col
+                                if i < s.market.prices.len() {
+                                    v.col("ask$i", ui.Box { w: .Fixed { pt: 145.0 } }) { mut v =>
+                                        v.label_styled(s.market.prices[i], price)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            v.row("head", ui.Box { gap: 8.0 }) { mut v =>
+                v.col("caption", ui.Box {}) { mut v => v.label_styled("FILTERS    /    Click a suggested Max to apply", quiet) }
+                v.col("lower", ui.Box { w: field.w }) { mut v => v.label_styled("Min", quiet) }
+                v.col("upper", ui.Box { w: field.w }) { mut v => v.button("maxAll", "Max", .SuggestSelected) }
+            }
+            v.scroll("mods", ui.Box { h: .Fill, gap: 7.0 }) { mut v =>
+                if s.item.mods.is_empty() { v.label_styled("No supported modifiers on this item.", quiet) }
+                for i in 0..s.item.mods.len() {
+                    let m = s.item.mods[i]
+                    v.row("mod$i", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        if m.id.is_empty() {
+                            v.label_styled("Unavailable   /   ${m.label}", quiet)
+                        } else {
+                            v.col("choice$i", ui.Box {}) { mut v =>
+                                let marker = if m.selected { "[x]" } else { "[  ]" }
+                                let tone = if m.selected { primary } else { panel }
+                                v.button_box("check$i", "$marker    ${m.label}", .Fill, .Fixed { pt: 34.0 }, tone, .Select(i))
+                            }
+                            v.field("lo$i", "Min", m.low, field, { move x => Msg.Min(i, x) })
+                            if m.high.is_empty() && !m.editing_max && !m.ceiling_hint.is_empty() {
+                                v.button_box("suggest$i", "+ ${proposed_max(m)}", field.w, field.h, panel, .SuggestMax(i))
+                            } else {
+                                v.field("hi$i", "Max", m.high, field, { move x => Msg.Max(i, x) })
+                            }
+                        }
+                    }
+                }
+            }
+            v.row("actions", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                v.button_box("search", "Check prices", .Fixed { pt: 154.0 }, .Fixed { pt: 40.0 }, primary, .Search)
+                if !s.market.link.is_empty() { v.button("trade", "Open on Trade", .Open) }
+                v.button("back", "Minimize", .Hide)
+            }
+        }
+    }
+}
+
+pub fn shell(_s: State, mut sh: ui.app.Shell<ui.app.Main,Msg>) {
+    sh.window(ui.app.MAIN, "Assay  /  PoE 2", 700.0, 620.0)
+}

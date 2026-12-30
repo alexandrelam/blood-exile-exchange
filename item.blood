@@ -1,0 +1,199 @@
+namespace assay
+
+pub struct Mod {
+    label: str
+    id: str
+    equipment: bool = false
+    floor_hint: str = ""
+    ceiling_hint: str = ""
+    editing_max: bool = false
+    selected: bool = false
+    low: str = ""
+    high: str = ""
+}
+
+pub struct Item {
+    base: str = ""
+    rarity: str = ""
+    name: str = ""
+    mods: Vec<Mod> = []
+}
+
+pub fn digit(c: u8) -> bool {
+    c >= 48 && c <= 57
+}
+
+// Advanced copy adds the tier's possible range after each actual roll.
+// Keep other parentheticals, including (implicit), intact.
+pub fn rolled_text(line: str) -> str {
+    let out = ""
+    let start: u64 = 0
+    let i: u64 = 1
+    while i < line.len() {
+        if line.byte(i) == 40 && digit(line.byte(i-1)) {
+            let end = line.find_from(")", i+1) ?? break
+            let range = line[i+1..end].trim()
+            if range.len() >= 3 {
+                let split = range.find_from("-", if range.starts_with("-") { 1 } else { 0 }) ?? range.len()
+                if split > 0 && split + 1 < range.len() {
+                    let lo = range[0..split].trim()
+                    let hi = range[split+1..range.len()].trim()
+                    if (try std.num.parse_f64(lo)).is_ok() && (try std.num.parse_f64(hi)).is_ok() {
+                        out.push(line[start..i])
+                        start = end + 1
+                        i = start
+                        continue
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    out.push(line[start..line.len()])
+    out
+}
+
+// Match numeric rolls without interpreting the digits as part of the stat name.
+pub fn pattern(line: str) -> str {
+    let out = ""
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < line.len() {
+        let c = line.byte(i)
+        if digit(c) || ((c == 43 || c == 45) && i + 1 < line.len() && digit(line.byte(i + 1))) {
+            out.push(line[start..i])
+            out.push("#")
+            i += 1
+            while i < line.len() && digit(line.byte(i)) { i += 1 }
+            if i + 1 < line.len() && line.byte(i) == 46 && digit(line.byte(i + 1)) {
+                i += 1
+                while i < line.len() && digit(line.byte(i)) { i += 1 }
+            }
+            start = i
+        } else {
+            i += 1
+        }
+    }
+    out.push(line[start..line.len()])
+    out.replace("+#", "#")
+}
+
+pub fn catalog(data: str) -> Map<str,str> fails { std.json.Bad } {
+    let index: Map<str,str> = Map.new()
+    let groups = std.json.Cursor.new(data).field("result")?
+    while groups.next_elem()? is .Some(group) {
+        let kind = group.field("id")?.as_str()?
+        let entries = group.field("entries")?
+        while entries.next_elem()? is .Some(entry) {
+            let key = "$kind/${pattern(entry.field("text")?.as_str()?)}"
+            let id = entry.field("id")?.as_str()?
+            if index.contains(key) {
+                index.insert(key, "")
+            } else {
+                index.insert(key, id)
+            }
+        }
+    }
+    index
+}
+
+pub fn parse(raw: str, index: Map<str,str>) -> Item {
+    let lines = raw.replace("\r", "").trim().lines()
+    let item = Item {}
+    let slot = ""
+    let header = true
+    for line in lines {
+        if line == "--------" {
+            header = false
+        } else if header {
+            if line.starts_with("Item Class: ") {
+                slot = line[12..line.len()].trim()
+            } else if line.starts_with("Rarity: ") {
+                item.rarity = line[8..line.len()].trim()
+            } else if !item.rarity.is_empty() && !line.is_empty() {
+                if item.rarity == "Unique" && item.name.is_empty() { item.name = line.trim() }
+                item.base = line.trim()
+            }
+        } else if defence(line) is .Some(total) {
+            item.mods.push(total)
+        } else if !line.is_empty() && !line.contains(":") && !line.starts_with("{") {
+            let kind = "explicit"
+            let body = line.trim()
+            for tag in ["implicit", "rune", "fractured", "crafted", "enchant", "desecrated"] {
+                let suffix = " ($tag)"
+                if line.ends_with(suffix) {
+                    kind = tag.clone()
+                    body = line[0..line.len() - suffix.len()].trim()
+                }
+            }
+            let roll = rolled_text(body)
+            let id = index.get("$kind/${pattern(roll)}") ?? ""
+            if !id.is_empty() {
+                let m = Mod { label: line.clone(), id }
+                suggest(mut m, roll)
+                item.mods.push(m)
+            } else if pattern(body).contains("#") {
+                item.mods.push(Mod { label: line.clone(), id: "" })
+            }
+        }
+    }
+    apply_defaults(mut item, slot)
+    item
+}
+
+priv fn bound(s: str) -> bool {
+    if s.is_empty() { return true }
+    let n = std.num.parse_f64(s) ?? return false
+    n >= -1000000000.0 && n <= 1000000000.0
+}
+
+pub fn query(item: Item) -> str {
+    let equipment: Vec<str> = []
+    let filters: Vec<str> = []
+    for m in item.mods {
+        if m.selected {
+            if m.id.is_empty() || !bound(m.low) || !bound(m.high) { return "" }
+            let limits: Vec<str> = []
+            let lo = std.num.parse_f64(m.low) ?? -1000000001.0
+            let hi = std.num.parse_f64(m.high) ?? 1000000001.0
+            if lo > hi { return "" }
+            if !m.low.is_empty() { limits.push("\"min\":${std.json.encode(lo)}") }
+            if !m.high.is_empty() { limits.push("\"max\":${std.json.encode(hi)}") }
+            let value = std.text.join(limits, ",")
+            if m.equipment {
+                if !limits.is_empty() { equipment.push("${std.json.encode(m.id)}:{$value}") }
+            } else {
+                filters.push("{\"id\":${std.json.encode(m.id)},\"value\":{$value}}")
+            }
+        }
+    }
+    let stats = std.text.join(filters, ",")
+    let name = if item.name.is_empty() { "" } else { "\"name\":${std.json.encode(item.name)}," }
+    let rarity = item.rarity.lower()
+    let groups: Vec<str> = []
+    if rarity == "rare" || rarity == "unique" || rarity == "magic" || rarity == "normal" {
+        groups.push("\"type_filters\":{\"filters\":{\"rarity\":{\"option\":\"$rarity\"}}}")
+    }
+    if !equipment.is_empty() {
+        let limits = std.text.join(equipment, ",")
+        groups.push("\"equipment_filters\":{\"filters\":{$limits}}")
+    }
+    let joined = std.text.join(groups, ",")
+    let extra = if groups.is_empty() { "" } else { ",\"filters\":{$joined}" }
+    "{\"query\":{$name\"type\":${std.json.encode(item.base)},\"status\":{\"option\":\"online\"},\"stats\":[{\"type\":\"and\",\"filters\":[$stats]}]$extra},\"sort\":{\"price\":\"asc\"}}"
+}
+
+// Magic names contain the prefixes and suffixes. Prefer the longest complete base.
+pub fn magic_base(title: str, data: str) -> str fails { std.json.Bad } {
+    let groups = std.json.Cursor.new(data).field("result")?
+    let padded = " $title "
+    let best = ""
+    while groups.next_elem()? is .Some(group) {
+        let entries = group.field("entries")?
+        while entries.next_elem()? is .Some(entry) {
+            let base = entry.str_or("type", "")?
+            if base.len() > best.len() && padded.contains(" $base ") { best = base.clone() }
+        }
+    }
+    if best.is_empty() { title.clone() } else { best }
+}

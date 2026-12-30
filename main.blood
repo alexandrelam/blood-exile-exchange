@@ -1,0 +1,125 @@
+namespace assay
+
+priv fn load_item(mut s: State, raw: str, index: Map<str,str>) {
+    s.revision += 1
+    s.item = parse(raw, index)
+    s.pending = !s.item.base.is_empty()
+    s.market = Market { status: if s.pending { "Looking up prices..." } else { "No English item found. Hover an item and try again." } }
+}
+
+priv fn poll(mut s: State, mut held: bool, index: Map<str,str>) -> bool needs { Win } {
+    let down = Win.key(68) < 0 && Win.key(17) < 0
+    let fresh = down && !held
+    held = down
+    if fresh {
+        if capture() is .Some(raw) {
+            load_item(mut s, raw, index)
+            reveal()
+            return true
+        }
+    }
+    if s.hide {
+        s.hide = false
+        let _ = Win.show(Win.find(0, c"Assay  /  PoE 2"), 6)
+    }
+    if s.open {
+        s.open = false
+        if !s.market.link.is_empty() && !browse(s.market.link) {
+            s.market.status = "Could not open the default browser."
+            return true
+        }
+    }
+    if s.paste {
+        s.paste = false
+        load_item(mut s, clipboard(), index)
+        return true
+    }
+    false
+}
+
+pub fn auto_league(mut s: State, league: str) {
+    if !s.league_edited && !league.is_empty() { s.league = league.clone() }
+}
+
+pub fn main() -> u8 {
+    provide { Win, Http, ui.WindowHost, std.tasks.PoolTasks, std.sys.Host } {
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        r.set_idle_wait_ms(25)
+        let s = State {}
+        let local = std.sys.Env.var("LOCALAPPDATA") ?? ""
+        let cache_dir = std.path.join(local, "Assay")
+        let cache = std.path.join(cache_dir, "league.txt")
+        if !local.is_empty() {
+            let saved = std.sys.Fs.read_text(cache) ?? ""
+            auto_league(mut s, saved.trim())
+        }
+        let held = false
+        let ready: u64 = 0
+        let bases = ""
+        let index: Map<str,str> = Map.new()
+        scope {
+            let metadata = fork {
+                let leagues = request("data/leagues", "")
+                let stats = request("data/stats", "")
+                (league_name(leagues.data) ?? "", catalog(stats.data) ?? Map.new())
+            }
+            s.market.status = "Loading league and modifiers..."
+            while !metadata.is_finished() {
+                if !r.next(mut s, shell, draw, update) { break }
+                if r.open_error_count() > 0 { break }
+            }
+            let (league, stats) = metadata.join_ok()
+            auto_league(mut s, league)
+            index = stats
+            s.market.status = if league.is_empty() { "League lookup unavailable. Check the league above." } else { "Ready for an item" }
+            if !local.is_empty() && !league.is_empty() {
+                if (try std.sys.Fs.make_dir_all(cache_dir)).is_err() || (try std.sys.write_text(cache, league)).is_err() {
+                    s.market.status = "League loaded but could not be saved for offline use."
+                }
+            }
+            r.invalidate_all()
+        }
+        if index.is_empty() { s.market.status = "Modifier catalog offline. Only base searches are available." }
+        while r.next(mut s, shell, draw, update) {
+            if r.open_error_count() > 0 { return 2 }
+            if poll(mut s, mut held, index) { r.invalidate_all() }
+            if s.pending {
+                if Win.now() < ready {
+                    if s.market.status != "Waiting for trade cooldown..." {
+                        s.market = Market { status: "Waiting for trade cooldown..." }
+                        r.invalidate_all()
+                    }
+                    continue
+                }
+                s.pending = false
+                if s.item.rarity == "Magic" {
+                    if bases.is_empty() { bases = request("data/items", "").data }
+                    s.item.base = magic_base(s.item.base, bases) ?? s.item.base.clone()
+                }
+                let payload = query(s.item)
+                let league = s.league.trim()
+                if payload.is_empty() || league.is_empty() {
+                    s.market = Market { status: "Check the league and numeric bounds. Min must be at most Max." }
+                    r.invalidate_all()
+                    continue
+                }
+                let revision = s.revision
+                s.market = Market { status: "Looking up prices..." }
+                r.invalidate_all()
+                scope {
+                    let job = fork { search(league, payload) ?? Market { status: "Unexpected Trade response. Try again later." } }
+                    while !job.is_finished() {
+                        if !r.next(mut s, shell, draw, update) { break }
+                        if poll(mut s, mut held, index) { r.invalidate_all() }
+                    }
+                    let market = job.join_ok()
+                    ready = Win.now() + market.cooldown
+                    if revision == s.revision { s.market = market }
+                }
+                r.invalidate_all()
+            }
+        }
+        0
+    }
+}

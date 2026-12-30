@@ -1,0 +1,179 @@
+namespace assay
+
+test "rare equipment and min max" {
+    let index = catalog("{\"result\":[{\"id\":\"explicit\",\"entries\":[{\"text\":\"# to maximum Life\",\"id\":\"explicit.life\"}]}]}") ?? Map.new()
+    let item = parse("Item Class: Rings\r\nRarity: Rare\r\nDoom Loop\r\nGold Ring\r\n--------\r\n+70 to maximum Life", index)
+    assert item.base == "Gold Ring"
+    assert item.mods.len() == 1
+    assert item.mods[0].low == "56"
+    assert query(item).contains("explicit.life")
+    item.mods[0].selected = true
+    item.mods[0].low = "60"
+    item.mods[0].high = "80"
+    let body = query(item)
+    assert body.contains("explicit.life")
+    assert (try std.json.format_pretty(body)).is_ok()
+    item.mods[0].low = "90"
+    assert query(item).is_empty()
+}
+
+test "uniques, implicit mods and unavailable mods" {
+    let index: Map<str,str> = Map.new()
+    index.insert("implicit/#% to Fire Resistance", "implicit.fire")
+    let item = parse("Rarity: Unique\nAndvarius\nGold Ring\n--------\n+12% to Fire Resistance (implicit)\n+7 to Unknown", index)
+    assert item.mods.len() == 2
+    assert item.mods[0].id == "implicit.fire"
+    assert item.mods[1].id.is_empty()
+    assert query(item).contains("Andvarius")
+    assert query(item).contains("Gold Ring")
+}
+
+test "magic affixes are removed using the longest base" {
+    let data = "{\"result\":[{\"entries\":[{\"type\":\"Ring\"},{\"type\":\"Gold Ring\"}]}]}"
+    assert (magic_base("Gleaming Gold Ring of Heat", data) ?? "") == "Gold Ring"
+}
+
+test "price sample skips unpriced listings" {
+    let data = "{\"result\":[{\"listing\":{}},{\"listing\":{\"price\":{\"amount\":1.5,\"currency\":\"divine\"}}}]}"
+    let asks = prices(data) ?? []
+    assert asks.len() == 1
+    assert asks[0] == "1.5 divine"
+    assert segment("HC Trial & Test") == "HC%20Trial%20%26%20Test"
+}
+
+test "editing a bound enables the modifier and invalidates the link" {
+    let s = State {}
+    s.item.mods.push(Mod { label: "Life", id: "explicit.life" })
+    s.market.link = "old"
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Min(0, "25"), mut cmds)
+    assert s.item.mods[0].selected
+    assert s.market.link.is_empty()
+    assert query(s.item).contains("explicit.life")
+    update(mut s, .Max(0, "abc"), mut cmds)
+    assert query(s.item).is_empty()
+}
+
+test "armour totals and life drive the first search without redundant local mods" {
+    let index: Map<str,str> = Map.new()
+    index.insert("explicit/#% increased Armour", "explicit.local")
+    index.insert("explicit/# to maximum Life", "explicit.life")
+    index.insert("explicit/#% to Fire Resistance", "explicit.fire")
+    let item = parse("Item Class: Body Armours\nRarity: Rare\nStorm Coat\nIron Cuirass\n--------\nArmour: 1250 (augmented)\nEnergy Shield: 100\n--------\n80% increased Armour\n+95 to maximum Life\n+30% to Fire Resistance", index)
+    assert item.mods.len() == 5
+    assert item.mods[0].low == "1000"
+    assert item.mods[0].high.is_empty()
+    assert proposed_max(item.mods[0]) == "1500"
+    assert !item.mods[2].selected
+    assert !item.mods[4].selected
+    let body = query(item)
+    assert !body.contains("explicit.local")
+    assert body.contains("explicit.life")
+    assert !body.contains("\"max\"")
+    let root = std.json.Cursor.new(body)
+    let ar = root.field("query")?.field("filters")?.field("equipment_filters")?.field("filters")?.field("ar")?.field("min")?.as_f64()?
+    assert ar == 1000.0
+}
+
+test "max suggestions respect edits and clear on a new item" {
+    let s = State {}
+    let index: Map<str,str> = Map.new()
+    index.insert("explicit/#% increased Movement Speed", "explicit.speed")
+    let raw = "Item Class: Boots\nRarity: Rare\nStorm Trail\nIron Greaves\n--------\nArmour: 150\n--------\n25% increased Movement Speed"
+    s.item = parse(raw, index)
+    assert s.item.mods[1].low == "20"
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .SuggestMax(1), mut cmds)
+    assert s.item.mods[1].high == "30"
+    update(mut s, .Max(1, "33"), mut cmds)
+    update(mut s, .SuggestSelected, mut cmds)
+    assert s.item.mods[0].high == "180"
+    assert s.item.mods[1].high == "33"
+    update(mut s, .Max(1, ""), mut cmds)
+    update(mut s, .SuggestSelected, mut cmds)
+    assert s.item.mods[1].high.is_empty()
+    update(mut s, .Min(0, "200"), mut cmds)
+    assert proposed_max(s.item.mods[0]) == "200"
+    s.item = parse(raw, index)
+    assert s.item.mods[0].high.is_empty()
+    assert s.item.mods[0].low == "120"
+    assert !parse(raw.replace("Boots", "Rings"), index).mods[1].selected
+}
+
+test "signed penalties, ambiguous ranges and decimal rolls" {
+    let m = Mod { id: "explicit.example", label: "example" }
+    suggest(mut m, "-20% to Cold Resistance")
+    assert m.ceiling_hint.is_empty()
+    suggest(mut m, "Adds 4 to 15 Fire Damage")
+    assert m.ceiling_hint.is_empty()
+    suggest(mut m, "1.5% increased Attack Speed")
+    assert m.floor_hint == "1.2"
+    assert m.ceiling_hint == "1.8"
+}
+
+test "Blood UI renders the transition from a suggestion to an editable maximum" {
+    provide { ui.WindowHost } {
+        let runner = ui.app.Runner.open_headless<ui.app.Main, Msg>()
+        defer runner.close()
+        runner.set_idle_wait_ms(1)
+        let s = State {}
+        s.item = parse("Item Class: Body Armours\nRarity: Rare\nStorm Coat\nIron Cuirass\n--------\nArmour: 500", Map.new())
+        runner.wake_now()
+        assert runner.next(mut s, shell, draw, update)
+        assert runner.send(mut s, ui.app.MAIN, .SuggestMax(0), update)
+        runner.wake_now()
+        assert runner.next(mut s, shell, draw, update)
+        assert s.item.mods[0].high == "600"
+        assert runner.send(mut s, ui.app.MAIN, .Max(0, "575"), update)
+        assert s.item.mods[0].high == "575"
+    }
+}
+
+test "advanced Fierce Greathelm allows every pictured stat in the search" {
+    let index: Map<str,str> = Map.new()
+    index.insert("explicit/# to Armour", "explicit.stat_809229260")
+    index.insert("explicit/# to maximum Mana", "explicit.stat_1050105434")
+    index.insert("explicit/# Life Regeneration per second", "explicit.stat_3325883026")
+    index.insert("explicit/#% to Cold Resistance", "explicit.stat_4220027924")
+    let raw = "Item Class: Helmets\nRarity: Rare\nStorm Crown\nFierce Greathelm\n--------\nArmour: 337\n--------\n+77(57-77) to Armour\n+82(80-89) to maximum Mana\n7.4(6.1-9) Life Regeneration per second\n+30(26-30)% to Cold Resistance"
+    let s = State { item: parse(raw, index) }
+    assert s.item.mods.len() == 5
+    assert s.item.mods[0].low == "269"
+    assert s.item.mods[1].ceiling_hint == "93"
+    assert s.item.mods[2].ceiling_hint == "99"
+    assert s.item.mods[3].floor_hint == "5.9"
+    assert s.item.mods[3].ceiling_hint == "8.9"
+    assert s.item.mods[4].low == "24"
+    let cmds = ui.Cmds.new<Msg>()
+    for i in 1..5 {
+        assert !s.item.mods[i].id.is_empty()
+        if !s.item.mods[i].selected { update(mut s, .Select(i), mut cmds) }
+        update(mut s, .SuggestMax(i), mut cmds)
+        assert s.item.mods[i].selected
+    }
+    let body = query(s.item)
+    for i in 1..5 { assert body.contains(s.item.mods[i].id) }
+    assert (try std.json.format_pretty(body)).is_ok()
+}
+
+test "strip only numeric tier ranges and keep multiple actual rolls" {
+    assert rolled_text("Adds 4(3-6) to 15(12-18) Fire Damage (implicit)") == "Adds 4 to 15 Fire Damage (implicit)"
+    assert rolled_text("-5(-10--1)% to Fire Resistance") == "-5% to Fire Resistance"
+    assert rolled_text("7.4 Life Regeneration per second") == "7.4 Life Regeneration per second"
+    assert rolled_text("Level 5(while active)") == "Level 5(while active)"
+}
+
+test "current softcore league wins regardless of permanent and hardcore ordering" {
+    let data = "{\"result\":[{\"realm\":\"poe2\",\"id\":\"Standard\"},{\"realm\":\"pc\",\"id\":\"Other\"},{\"realm\":\"poe2\",\"id\":\"HC Season\"},{\"realm\":\"poe2\",\"id\":\"Season\"}]}"
+    assert (league_name(data) ?? "") == "Season"
+    let s = State {}
+    auto_league(mut s, "Cached")
+    auto_league(mut s, league_name("{\"result\":[]}") ?? "")
+    assert s.league == "Cached"
+    auto_league(mut s, "Season")
+    assert s.league == "Season"
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .League("Standard"), mut cmds)
+    auto_league(mut s, "Season")
+    assert s.league == "Standard"
+}
